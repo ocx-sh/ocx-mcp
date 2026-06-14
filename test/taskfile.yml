@@ -1,0 +1,69 @@
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+
+version: '3'
+
+vars:
+  REPO_ROOT: '{{.TASKFILE_DIR}}/..'
+  BIN_DIR: '{{.TASKFILE_DIR}}/bin'
+  OCX_MCP_BINARY: '{{.BIN_DIR}}/ocx-mcp{{exeExt}}'
+  SKIP_BUILD: '{{.SKIP_BUILD | default .CI | default "false"}}'
+  # ocx is provided by the project toolchain (direnv / setup-ocx), not built
+  # here. Honour an explicit OCX_COMMAND from the environment, else resolve
+  # from PATH. Empty result is fine — conftest.py falls back to test/bin/ocx
+  # and fails with a clear message if no binary is found.
+  OCX_RESOLVED:
+    sh: printf '%s' "${OCX_COMMAND:-$(command -v ocx || true)}"
+
+tasks:
+  build:
+    internal: true
+    dir: '{{.REPO_ROOT}}'
+    cmds:
+      - cargo build --release --locked
+      - mkdir -p {{.BIN_DIR}}
+      - cp {{.REPO_ROOT}}/target/release/ocx-mcp{{exeExt}} {{.OCX_MCP_BINARY}}
+    status:
+      - '{{eq .SKIP_BUILD "true"}}'
+
+  default:
+    desc: Run ocx-mcp acceptance tests (builds the binary automatically)
+    dir: '{{.TASKFILE_DIR}}'
+    cmds:
+      - task: build
+        vars:
+          SKIP_BUILD: "{{.SKIP_BUILD}}"
+      - uv run pytest {{.CLI_ARGS | default "-v"}}
+    env:
+      OCX_COMMAND: "{{.OCX_RESOLVED}}"
+      OCX_MCP_COMMAND: "{{.OCX_MCP_BINARY}}"
+
+  smoke:
+    # Scaffold smoke gate: runs only the version smoke test, no registry, no
+    # rebuild. CI downloads the binary as an artifact and points
+    # OCX_MCP_COMMAND at it; locally, build first (e.g. via `task test`).
+    desc: Run the ocx-mcp smoke acceptance test (no registry, no build)
+    dir: '{{.TASKFILE_DIR}}'
+    cmds:
+      - uv run pytest tests/test_smoke.py {{.CLI_ARGS | default "-v"}}
+
+  quick:
+    desc: Run ocx-mcp acceptance tests in parallel without rebuilding the binary
+    cmds:
+      - task: default
+        vars:
+          SKIP_BUILD: "true"
+          CLI_ARGS: '-n auto {{.CLI_ARGS | default "-v"}}'
+
+  parallel:
+    desc: Run ocx-mcp acceptance tests in parallel
+    sources:
+      - tests/**/*.py
+      - src/**/*.py
+      - conftest.py
+      - pyproject.toml
+      - fixtures/**/*
+      - '{{.REPO_ROOT}}/target/release/ocx-mcp{{exeExt}}'
+    cmds:
+      - task: default
+        vars:
+          CLI_ARGS: '-n auto {{.CLI_ARGS | default "-v"}}'
